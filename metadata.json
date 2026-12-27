@@ -1,0 +1,6 @@
+{
+  "name": "Knows Ball",
+  "description": "Competitive football Tenable Top-10 trivia with instant solo boards, live multiplayer rooms, daily challenges, global leaderboards, and detailed statistics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,512 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared hardened primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidUsername(name) {
+      return name is string && name.size() >= 3 && name.size() <= 20 && name.matches('^[a-zA-Z0-9]{3,20}$');
+    }
+
+    function isValidFriendshipId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedInt(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function userDoc(userId) {
+      return get(/databases/$(database)/documents/users/$(userId)).data;
+    }
+
+    function leaderboardDoc(userId) {
+      return get(/databases/$(database)/documents/leaderboard/$(userId)).data;
+    }
+
+    // ---- Entity Validation Blueprints ----
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'email', 'displayName', 'mpesaPhone',
+        'ageConfirmed18Plus', 'termsAccepted', 'privacyAccepted',
+        'termsVersion', 'termsAcceptedAt', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'userId', 'email', 'displayName', 'mpesaPhone',
+        'ageConfirmed18Plus', 'termsAccepted', 'privacyAccepted',
+        'termsVersion', 'termsAcceptedAt', 'createdAt', 'updatedAt'
+      ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && isValidUsername(data.displayName)
+        && data.mpesaPhone is string && data.mpesaPhone.size() == 12 && data.mpesaPhone.matches('^254[17][0-9]{8}$')
+        && data.ageConfirmed18Plus == true
+        && data.termsAccepted == true
+        && data.privacyAccepted == true
+        && data.termsVersion is string && data.termsVersion.size() >= 1 && data.termsVersion.size() <= 16
+        && data.termsAcceptedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'displayName', 'totalPoints', 'gamesPlayed', 'wins', 'losses', 'draws',
+        'soloWins', 'multiplayerWins', 'correctGuesses', 'totalGuesses',
+        'currentStreak', 'bestStreak', 'dailyStreak', 'lastDailyDate',
+        'worldCupPlayed', 'worldCupCorrect', 'clPlayed', 'clCorrect',
+        'top5Played', 'top5Correct', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'userId', 'displayName', 'totalPoints', 'gamesPlayed', 'wins', 'losses', 'draws',
+        'soloWins', 'multiplayerWins', 'correctGuesses', 'totalGuesses',
+        'currentStreak', 'bestStreak', 'dailyStreak', 'lastDailyDate',
+        'worldCupPlayed', 'worldCupCorrect', 'clPlayed', 'clCorrect',
+        'top5Played', 'top5Correct', 'updatedAt'
+      ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidUsername(data.displayName)
+        && isBoundedInt(data.totalPoints, 0, 1000000)
+        && isBoundedInt(data.gamesPlayed, 0, 50000)
+        && isBoundedInt(data.wins, 0, 50000)
+        && isBoundedInt(data.losses, 0, 50000)
+        && isBoundedInt(data.draws, 0, 50000)
+        && data.wins + data.losses + data.draws == data.gamesPlayed
+        && isBoundedInt(data.soloWins, 0, 50000)
+        && isBoundedInt(data.multiplayerWins, 0, 50000)
+        && data.soloWins + data.multiplayerWins <= data.wins
+        && isBoundedInt(data.correctGuesses, 0, 500000)
+        && isBoundedInt(data.totalGuesses, 0, 1000000)
+        && data.correctGuesses <= data.totalGuesses
+        && isBoundedInt(data.currentStreak, 0, 10000)
+        && isBoundedInt(data.bestStreak, 0, 10000)
+        && data.currentStreak <= data.bestStreak
+        && isBoundedInt(data.dailyStreak, 0, 5000)
+        && data.lastDailyDate is string && data.lastDailyDate.size() <= 10
+        && data.lastDailyDate.matches('^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$')
+        && isBoundedInt(data.worldCupPlayed, 0, 500000)
+        && isBoundedInt(data.worldCupCorrect, 0, 500000)
+        && data.worldCupCorrect <= data.worldCupPlayed
+        && isBoundedInt(data.clPlayed, 0, 500000)
+        && isBoundedInt(data.clCorrect, 0, 500000)
+        && data.clCorrect <= data.clPlayed
+        && isBoundedInt(data.top5Played, 0, 500000)
+        && isBoundedInt(data.top5Correct, 0, 500000)
+        && data.top5Correct <= data.top5Played
+        && data.worldCupPlayed + data.clPlayed + data.top5Played <= data.totalGuesses
+        && data.worldCupCorrect + data.clCorrect + data.top5Correct <= data.correctGuesses
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardDelta(newData, oldData) {
+      let gamesDelta = newData.gamesPlayed - oldData.gamesPlayed;
+      return gamesDelta >= 0 && gamesDelta <= 1
+        && newData.totalPoints >= oldData.totalPoints
+        && newData.totalPoints <= oldData.totalPoints + (gamesDelta * 550)
+        && newData.wins >= oldData.wins
+        && newData.wins <= oldData.wins + gamesDelta
+        && newData.losses >= oldData.losses
+        && newData.losses <= oldData.losses + gamesDelta
+        && newData.draws >= oldData.draws
+        && newData.draws <= oldData.draws + gamesDelta
+        && newData.soloWins >= oldData.soloWins
+        && newData.soloWins <= oldData.soloWins + gamesDelta
+        && newData.multiplayerWins >= oldData.multiplayerWins
+        && newData.multiplayerWins <= oldData.multiplayerWins + gamesDelta
+        && newData.correctGuesses >= oldData.correctGuesses
+        && newData.correctGuesses <= oldData.correctGuesses + (gamesDelta * 10)
+        && newData.totalGuesses >= oldData.totalGuesses
+        && newData.totalGuesses <= oldData.totalGuesses + (gamesDelta * 20)
+        && (gamesDelta == 1 || newData.currentStreak == oldData.currentStreak)
+        && newData.currentStreak <= oldData.currentStreak + gamesDelta
+        && newData.bestStreak >= oldData.bestStreak
+        && newData.bestStreak <= oldData.bestStreak + gamesDelta
+        && newData.dailyStreak >= oldData.dailyStreak
+        && newData.dailyStreak <= oldData.dailyStreak + gamesDelta
+        && newData.worldCupPlayed >= oldData.worldCupPlayed
+        && newData.worldCupCorrect >= oldData.worldCupCorrect
+        && newData.clPlayed >= oldData.clPlayed
+        && newData.clCorrect >= oldData.clCorrect
+        && newData.top5Played >= oldData.top5Played
+        && newData.top5Correct >= oldData.top5Correct;
+    }
+
+    function isValidMatchRecord(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'mode', 'category', 'questionTitle', 'outcome',
+        'playerScore', 'opponentScore', 'opponentName',
+        'slotsFound', 'totalSlots', 'correctGuesses', 'totalGuesses',
+        'strikesUsed', 'durationSec', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+        'userId', 'mode', 'category', 'questionTitle', 'outcome',
+        'playerScore', 'opponentScore', 'opponentName',
+        'slotsFound', 'totalSlots', 'correctGuesses', 'totalGuesses',
+        'strikesUsed', 'durationSec', 'createdAt'
+      ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.mode in ['solo', 'multiplayer', 'daily']
+        && data.category in ['world-cup', 'champions-league', 'top-5-leagues', 'mixed']
+        && data.questionTitle is string && data.questionTitle.size() >= 4 && data.questionTitle.size() <= 180
+        && data.outcome in ['win', 'loss', 'draw']
+        && isBoundedInt(data.playerScore, 0, 550)
+        && isBoundedInt(data.opponentScore, 0, 550)
+        && data.opponentName is string && data.opponentName.size() >= 1 && data.opponentName.size() <= 40
+        && isBoundedInt(data.slotsFound, 0, 10)
+        && data.playerScore <= data.slotsFound * 100
+        && data.totalSlots == 10
+        && isBoundedInt(data.correctGuesses, 0, 10)
+        && data.slotsFound <= data.correctGuesses
+        && isBoundedInt(data.totalGuesses, 0, 20)
+        && data.correctGuesses <= data.totalGuesses
+        && isBoundedInt(data.strikesUsed, 0, 3)
+        && isBoundedInt(data.durationSec, 1, 3600)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDailyAttempt(data, dateKey, userId) {
+      return data.keys().hasAll([
+        'userId', 'displayName', 'dateKey', 'score',
+        'slotsFound', 'strikesUsed', 'durationSec', 'completedAt'
+      ])
+        && data.keys().hasOnly([
+        'userId', 'displayName', 'dateKey', 'score',
+        'slotsFound', 'strikesUsed', 'durationSec', 'completedAt'
+      ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidUsername(data.displayName)
+        && isValidDateKey(data.dateKey)
+        && data.dateKey == dateKey
+        && isBoundedInt(data.score, 0, 550)
+        && isBoundedInt(data.slotsFound, 0, 10)
+        && data.score <= data.slotsFound * 100
+        && isBoundedInt(data.strikesUsed, 0, 3)
+        && isBoundedInt(data.durationSec, 1, 3600)
+        && data.completedAt is timestamp;
+    }
+
+    function isValidFriendship(data, friendshipId) {
+      return data.keys().hasAll([
+        'friendshipId', 'userA', 'userB', 'userAName', 'userBName',
+        'participantIds', 'requestedBy', 'status', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'friendshipId', 'userA', 'userB', 'userAName', 'userBName',
+        'participantIds', 'requestedBy', 'status', 'createdAt', 'updatedAt'
+      ])
+        && isValidFriendshipId(data.friendshipId)
+        && data.friendshipId == friendshipId
+        && isValidId(data.userA)
+        && isValidId(data.userB)
+        && data.userA < data.userB
+        && data.friendshipId == data.userA + '_' + data.userB
+        && isValidUsername(data.userAName)
+        && isValidUsername(data.userBName)
+        && data.participantIds is list
+        && data.participantIds.size() == 2
+        && data.participantIds[0] is string
+        && data.participantIds[1] is string
+        && data.participantIds[0] == data.userA
+        && data.participantIds[1] == data.userB
+        && isValidId(data.requestedBy)
+        && (data.requestedBy == data.userA || data.requestedBy == data.userB)
+        && data.status in ['pending', 'accepted']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWalletSummary(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'balance', 'lifetimeEarned', 'lifetimeSpent',
+        'lastDailyBonusDate', 'unlockedItems', 'equippedFrame', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+        'userId', 'balance', 'lifetimeEarned', 'lifetimeSpent',
+        'lastDailyBonusDate', 'unlockedItems', 'equippedFrame', 'updatedAt'
+      ])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isBoundedInt(data.balance, 0, 1000000)
+        && isBoundedInt(data.lifetimeEarned, 0, 10000000)
+        && isBoundedInt(data.lifetimeSpent, 0, 10000000)
+        && data.balance == data.lifetimeEarned - data.lifetimeSpent
+        && data.lastDailyBonusDate is string && data.lastDailyBonusDate.size() <= 10
+        && data.lastDailyBonusDate.matches('^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$')
+        && data.unlockedItems is list
+        && data.unlockedItems.size() <= 30
+        && (data.unlockedItems.size() == 0 || data.unlockedItems[0] is string)
+        && data.equippedFrame in ['none', 'emerald', 'gold', 'crimson']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWalletDelta(newData, oldData) {
+      let earnDelta = newData.lifetimeEarned - oldData.lifetimeEarned;
+      let spendDelta = newData.lifetimeSpent - oldData.lifetimeSpent;
+      return earnDelta >= 0
+        && spendDelta >= 0
+        && earnDelta <= 600
+        && (earnDelta <= 50 || earnDelta in [40, 95, 155, 275, 410, 600])
+        && spendDelta <= 500;
+    }
+
+    function isValidWalletTransaction(data, userId) {
+      return data.keys().hasAll(['userId', 'type', 'amount', 'reason', 'referenceId', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'type', 'amount', 'reason', 'referenceId', 'createdAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.type in ['earn', 'spend', 'purchase', 'bonus']
+        && data.amount is int
+        && data.amount != 0
+        && data.amount >= -500
+        && data.amount <= 600
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 120
+        && data.referenceId is string && data.referenceId.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Startup connectivity check path (read-only sentinel) ----
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // ---- Private User Accounts (PII strictly isolated) ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().termsAcceptedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && isOwner(userId)
+        && incoming().userId == existing().userId
+        && (
+          (!('createdAt' in existing()) && incoming().createdAt == request.time) ||
+          (('createdAt' in existing()) && incoming().createdAt == existing().createdAt)
+        )
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update username, M-Pesa phone, or refresh verified email while keeping consent intact
+          (
+            'termsAcceptedAt' in existing()
+            && 'termsVersion' in existing()
+            && incoming().termsAcceptedAt == existing().termsAcceptedAt
+            && incoming().termsVersion == existing().termsVersion
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'mpesaPhone', 'updatedAt'
+            ])
+          ) ||
+          // Action: Record initial or updated Terms / Privacy / 18+ consent, M-Pesa phone, and clean up deprecated locale fields
+          (
+            incoming().termsAcceptedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'email', 'mpesaPhone', 'ageConfirmed18Plus', 'termsAccepted',
+              'privacyAccepted', 'termsVersion', 'termsAcceptedAt', 'createdAt', 'updatedAt',
+              'countryCode', 'currencyCode'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      // ---- Immutable Match History subcollection ----
+      match /matches/{matchId} {
+        allow get: if isValidId(userId) && isValidId(matchId) && isOwner(userId);
+        allow list: if isOwner(userId) && request.query.limit <= 100;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(matchId)
+          && isValidMatchRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userDoc(userId).termsAccepted == true;
+        allow update, delete: if false;
+      }
+
+      // ---- Owner-only Coin Wallet Summary ----
+      match /wallet/{walletId} {
+        allow get: if isValidId(userId) && walletId == 'summary' && isOwner(userId);
+        allow list: if false;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && walletId == 'summary'
+          && isValidWalletSummary(incoming(), userId)
+          && incoming().balance == 100
+          && incoming().lifetimeEarned == 100
+          && incoming().lifetimeSpent == 0
+          && incoming().updatedAt == request.time
+          && userDoc(userId).termsAccepted == true;
+        allow update: if isVerified()
+          && isValidId(userId)
+          && walletId == 'summary'
+          && isValidWalletSummary(incoming(), userId)
+          && isOwner(userId)
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && isValidWalletDelta(incoming(), existing())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'balance', 'lifetimeEarned', 'lifetimeSpent',
+            'lastDailyBonusDate', 'unlockedItems', 'equippedFrame', 'updatedAt'
+          ])
+          && userDoc(userId).termsAccepted == true;
+        allow delete: if false;
+      }
+
+      // ---- Immutable Coin Transaction Ledger ----
+      match /walletTransactions/{txId} {
+        allow get: if isValidId(userId) && isValidId(txId) && isOwner(userId);
+        allow list: if isOwner(userId) && request.query.limit <= 50;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(txId)
+          && isValidWalletTransaction(incoming(), userId)
+          && incoming().createdAt == request.time
+          && userDoc(userId).termsAccepted == true;
+        allow update, delete: if false;
+      }
+    }
+
+    // ---- Public PII-Free Leaderboard ----
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn()
+        && request.query.limit <= 50
+        && (resource.data.totalPoints >= 0 || resource.data.displayName >= '');
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().updatedAt == request.time
+        && incoming().gamesPlayed <= 1
+        && incoming().totalPoints <= incoming().gamesPlayed * 550
+        && incoming().correctGuesses <= incoming().gamesPlayed * 10
+        && incoming().totalGuesses <= incoming().gamesPlayed * 20
+        && incoming().currentStreak <= incoming().gamesPlayed
+        && incoming().bestStreak <= incoming().gamesPlayed
+        && incoming().dailyStreak <= incoming().gamesPlayed
+        && userDoc(userId).termsAccepted == true
+        && userDoc(userId).displayName == incoming().displayName;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && isOwner(userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && isValidLeaderboardDelta(incoming(), existing())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'totalPoints', 'gamesPlayed', 'wins', 'losses', 'draws',
+          'soloWins', 'multiplayerWins', 'correctGuesses', 'totalGuesses',
+          'currentStreak', 'bestStreak', 'dailyStreak', 'lastDailyDate',
+          'worldCupPlayed', 'worldCupCorrect', 'clPlayed', 'clCorrect',
+          'top5Played', 'top5Correct', 'updatedAt'
+        ])
+        && userDoc(userId).termsAccepted == true
+        && userDoc(userId).displayName == incoming().displayName;
+      allow delete: if false;
+    }
+
+    // ---- Immutable Daily Challenge Attempts (PII-free) ----
+    match /dailyChallenges/{dateKey}/attempts/{userId} {
+      allow get: if isSignedIn() && isValidDateKey(dateKey) && isValidId(userId);
+      allow list: if isValidDateKey(dateKey)
+        && isSignedIn()
+        && request.query.limit <= 50
+        && resource.data.score >= 0;
+      allow create: if isVerified()
+        && isValidDateKey(dateKey)
+        && isValidId(userId)
+        && isValidDailyAttempt(incoming(), dateKey, userId)
+        && incoming().completedAt == request.time
+        && userDoc(userId).termsAccepted == true
+        && userDoc(userId).displayName == incoming().displayName;
+      allow update, delete: if false;
+    }
+
+    // ---- Bidirectional Persistent Friendships (PII-free) ----
+    match /friendships/{friendshipId} {
+      allow get: if isSignedIn()
+        && isValidFriendshipId(friendshipId)
+        && (existing().userA == request.auth.uid || existing().userB == request.auth.uid);
+      allow list: if isSignedIn()
+        && request.query.limit <= 100
+        && request.auth.uid in resource.data.participantIds;
+      allow create: if isVerified()
+        && isValidFriendshipId(friendshipId)
+        && isValidFriendship(incoming(), friendshipId)
+        && incoming().status == 'pending'
+        && incoming().requestedBy == request.auth.uid
+        && (incoming().userA == request.auth.uid || incoming().userB == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && userDoc(incoming().userA).termsAccepted == true
+        && userDoc(incoming().userB).termsAccepted == true
+        && leaderboardDoc(incoming().userA).displayName == incoming().userAName
+        && leaderboardDoc(incoming().userB).displayName == incoming().userBName;
+      allow update: if isVerified()
+        && isValidFriendshipId(friendshipId)
+        && isValidFriendship(incoming(), friendshipId)
+        && existing().status == 'pending'
+        && incoming().status == 'accepted'
+        && (existing().userA == request.auth.uid || existing().userB == request.auth.uid)
+        && request.auth.uid != existing().requestedBy
+        && incoming().friendshipId == existing().friendshipId
+        && incoming().userA == existing().userA
+        && incoming().userB == existing().userB
+        && incoming().userAName == existing().userAName
+        && incoming().userBName == existing().userBName
+        && incoming().participantIds == existing().participantIds
+        && incoming().requestedBy == existing().requestedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isVerified()
+        && isValidFriendshipId(friendshipId)
+        && (existing().userA == request.auth.uid || existing().userB == request.auth.uid);
+    }
+  }
+}
