@@ -21,7 +21,7 @@ import type {
   TriviaCategory,
 } from './src/types/game.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Server-authoritative KES Coin Store catalog (never trust prices/coin amounts from client)
